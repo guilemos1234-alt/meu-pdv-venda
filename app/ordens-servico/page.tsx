@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import Link from 'next/link'
 import { supabase, OrdemServico, ClienteLojista, ItemOrdemServico } from '@/lib/supabase'
 import { printHtmlContent } from '@/lib/print'
@@ -12,9 +12,16 @@ const TAMANHO_PAGINA_RANKING = 1000
 
 export default function OrdensServicoPage() {
   const [ordens, setOrdens] = useState<(OrdemServico & { cliente: ClienteLojista | null })[]>([])
-  const [rankingAparelhos, setRankingAparelhos] = useState<{ nome: string; quantidade: number }[]>([])
+  const [ordensRankeadas, setOrdensRankeadas] = useState<{
+    aparelho: string | null
+    modelo: string | null
+    status: string
+    data_conclusao: string | null
+    data_entrada: string | null
+  }[]>([])
   const [rankingLoading, setRankingLoading] = useState(true)
   const [rankingError, setRankingError] = useState(false)
+  const [periodoRanking, setPeriodoRanking] = useState<5 | 10 | 30 | 90>(30)
   const [loading, setLoading] = useState(true)
   const [searchTerm, setSearchTerm] = useState('')
   const [statusFilter, setStatusFilter] = useState<string>('')
@@ -69,14 +76,20 @@ export default function OrdensServicoPage() {
   }
 
   async function fetchRankingAparelhos() {
-    const registros: { aparelho: string | null; modelo: string | null; status: string }[] = []
+    const registros: {
+      aparelho: string | null
+      modelo: string | null
+      status: string
+      data_conclusao: string | null
+      data_entrada: string | null
+    }[] = []
     let offset = 0
     let totalRegistros = 0
 
     do {
       const { data, error, count } = await supabase
         .from('ordens_servico')
-        .select('aparelho, modelo, status', { count: 'exact' })
+        .select('aparelho, modelo, status, data_conclusao, data_entrada', { count: 'exact' })
         .order('id', { ascending: true })
         .range(offset, offset + TAMANHO_PAGINA_RANKING - 1)
 
@@ -109,9 +122,19 @@ export default function OrdensServicoPage() {
       offset += pagina.length
     } while (offset < totalRegistros)
 
+    setOrdensRankeadas(registros)
+    setRankingLoading(false)
+  }
+
+  const rankingAparelhos = useMemo(() => {
+    const dataMinima = Date.now() - periodoRanking * 24 * 60 * 60 * 1000
     const aparelhosPorConsertos = new Map<string, { nome: string; quantidade: number }>()
-    registros.forEach((ordem) => {
+    ordensRankeadas.forEach((ordem) => {
       if (ordem.status !== 'Concluído' && ordem.status !== 'Concluída') return
+
+      const dataReferencia = ordem.data_conclusao || ordem.data_entrada
+      const timestamp = dataReferencia ? new Date(dataReferencia).getTime() : Number.NaN
+      if (!Number.isFinite(timestamp) || timestamp < dataMinima) return
 
       const aparelho = (ordem.aparelho || '').trim().replace(/\s+/g, ' ')
       if (!aparelho) return
@@ -128,12 +151,9 @@ export default function OrdensServicoPage() {
       }
     })
 
-    setRankingAparelhos(
-      Array.from(aparelhosPorConsertos.values())
-        .sort((a, b) => b.quantidade - a.quantidade || a.nome.localeCompare(b.nome, 'pt-BR'))
-    )
-    setRankingLoading(false)
-  }
+    return Array.from(aparelhosPorConsertos.values())
+      .sort((a, b) => b.quantidade - a.quantidade || a.nome.localeCompare(b.nome, 'pt-BR'))
+  }, [ordensRankeadas, periodoRanking])
 
   async function deleteOrdem(id: string) {
     if (!confirm('Tem certeza que deseja excluir esta ordem de serviço?')) return
@@ -514,44 +534,6 @@ export default function OrdensServicoPage() {
         </div>
       </section>
 
-      <section className="px-4 pt-8">
-        <div className="max-w-7xl mx-auto bg-white rounded-2xl shadow-sm border border-orange-100 p-6">
-          <div className="flex items-center gap-3 mb-5">
-            <div className="w-10 h-10 bg-orange-100 rounded-xl flex items-center justify-center">
-              <Wrench className="w-5 h-5 text-orange-600" />
-            </div>
-            <div>
-              <h2 className="text-xl font-bold text-slate-900">Aparelhos mais consertados</h2>
-              <p className="text-sm text-gray-500">Ranking de modelos em ordens concluídas</p>
-            </div>
-          </div>
-
-          {rankingLoading ? (
-            <p className="text-sm text-gray-500 py-4">Carregando aparelhos...</p>
-          ) : rankingError ? (
-            <p className="text-sm text-red-600 py-4">Não foi possível carregar o ranking de aparelhos.</p>
-          ) : rankingAparelhos.length > 0 ? (
-            <ol className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {rankingAparelhos.map((item, index) => (
-                <li key={item.nome} className="flex items-center justify-between gap-4 rounded-xl bg-gray-50 px-4 py-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="w-8 h-8 flex-shrink-0 rounded-full bg-orange-100 text-orange-700 font-bold flex items-center justify-center">
-                      {index + 1}
-                    </span>
-                    <span className="font-medium text-slate-900 truncate">{item.nome}</span>
-                  </div>
-                  <span className="text-sm font-semibold text-orange-700 whitespace-nowrap">
-                    {item.quantidade} {item.quantidade === 1 ? 'conserto' : 'consertos'}
-                  </span>
-                </li>
-              ))}
-            </ol>
-          ) : (
-            <p className="text-sm text-gray-500 py-4">Nenhuma ordem concluída para compor o ranking.</p>
-          )}
-        </div>
-      </section>
-
       {/* Search and Filter */}
       <section className="py-8 px-4">
         <div className="max-w-7xl mx-auto">
@@ -743,6 +725,64 @@ export default function OrdensServicoPage() {
                 <ArrowRight className="w-4 h-4" />
               </Link>
             </div>
+          )}
+        </div>
+      </section>
+
+      <section className="px-4 pt-8">
+        <div className="max-w-7xl mx-auto bg-white rounded-2xl shadow-sm border border-orange-100 p-6">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-5">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 bg-orange-100 rounded-xl flex items-center justify-center">
+                <Wrench className="w-5 h-5 text-orange-600" />
+              </div>
+              <div>
+                <h2 className="text-xl font-bold text-slate-900">Aparelhos mais consertados</h2>
+                <p className="text-sm text-gray-500">Ranking de modelos em ordens concluídas no período</p>
+              </div>
+            </div>
+            <label className="flex items-center gap-3 text-sm font-medium text-slate-700">
+              Período
+              <select
+                value={periodoRanking}
+                onChange={(event) => {
+                  const value = Number(event.target.value)
+                  if (value === 5 || value === 10 || value === 30 || value === 90) {
+                    setPeriodoRanking(value)
+                  }
+                }}
+                className="rounded-lg border border-gray-200 bg-white px-3 py-2 focus:outline-none focus:ring-2 focus:ring-orange-500"
+              >
+                <option value={5}>Últimos 5 dias</option>
+                <option value={10}>Últimos 10 dias</option>
+                <option value={30}>Últimos 30 dias</option>
+                <option value={90}>Últimos 90 dias</option>
+              </select>
+            </label>
+          </div>
+
+          {rankingLoading ? (
+            <p className="text-sm text-gray-500 py-4">Carregando aparelhos...</p>
+          ) : rankingError ? (
+            <p className="text-sm text-red-600 py-4">Não foi possível carregar o ranking de aparelhos.</p>
+          ) : rankingAparelhos.length > 0 ? (
+            <ol className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {rankingAparelhos.map((item, index) => (
+                <li key={item.nome} className="flex items-center justify-between gap-4 rounded-xl bg-gray-50 px-4 py-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-8 h-8 flex-shrink-0 rounded-full bg-orange-100 text-orange-700 font-bold flex items-center justify-center">
+                      {index + 1}
+                    </span>
+                    <span className="font-medium text-slate-900 truncate">{item.nome}</span>
+                  </div>
+                  <span className="text-sm font-semibold text-orange-700 whitespace-nowrap">
+                    {item.quantidade} {item.quantidade === 1 ? 'conserto' : 'consertos'}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="text-sm text-gray-500 py-4">Nenhum conserto concluído nesse período.</p>
           )}
         </div>
       </section>
