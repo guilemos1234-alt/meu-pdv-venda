@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { DollarSign, ShoppingCart, Package, TrendingUp, BarChart3, Wrench, Printer, X } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
+import { printSaleReceipt } from '@/lib/sale-receipt'
 
 export default function Relatorios() {
   const [stats, setStats] = useState({
@@ -32,87 +33,21 @@ export default function Relatorios() {
   function imprimirVenda(formato: 'A4' | 'Cupom80mm') {
     if (!vendaParaImprimir) return
 
-    const printWindow = window.open('', '_blank')
-    if (!printWindow) return
+    printSaleReceipt(
+      {
+        data: vendaParaImprimir.data,
+        cliente: vendaParaImprimir.cliente,
+        pagamento: vendaParaImprimir.pagamento,
+        total: vendaParaImprimir.total,
+        itens: (vendaParaImprimir.itens || []).map((item: any) => ({
+          nome: item.nome || item.produto,
+          quantidade: item.quantidade || 0,
+          preco: item.preco || item.valor || 0,
+        })),
+      },
+      formato
+    )
 
-    const produtos = vendaParaImprimir.itens.map((item: any) => 
-      `<div style="display: flex; justify-content: space-between; margin: 5px 0;">
-        <span>${item.nome || item.produto} x${item.quantidade}</span>
-        <span>R$ ${((item.preco || item.valor || 0) * item.quantidade).toFixed(2)}</span>
-      </div>`
-    ).join('')
-
-    const estiloA4 = `
-      body { font-family: Arial, sans-serif; padding: 40px; max-width: 800px; margin: 0 auto; }
-      .header { text-align: center; margin-bottom: 30px; border-bottom: 2px solid #000; padding-bottom: 15px; }
-      .header h2 { font-size: 24px; margin: 0; }
-      .info { margin-bottom: 15px; font-size: 14px; }
-      .info p { margin: 5px 0; }
-      .produtos { margin: 20px 0; }
-      .produtos h3 { font-size: 18px; margin-bottom: 10px; }
-      .total { font-weight: bold; font-size: 24px; margin-top: 30px; border-top: 2px solid #000; padding-top: 15px; text-align: right; }
-      .footer { text-align: center; margin-top: 40px; font-size: 14px; }
-    `
-
-    const estiloCupom = `
-      body { font-family: Arial, sans-serif; padding: 10px; max-width: 80mm; margin: 0 auto; }
-      .header { text-align: center; margin-bottom: 10px; border-bottom: 1px solid #000; padding-bottom: 5px; }
-      .header h2 { font-size: 14px; margin: 0; }
-      .info { margin-bottom: 5px; font-size: 10px; }
-      .info p { margin: 2px 0; }
-      .produtos { margin: 10px 0; }
-      .produtos h3 { font-size: 12px; margin-bottom: 5px; }
-      .total { font-weight: bold; font-size: 14px; margin-top: 10px; border-top: 1px solid #000; padding-top: 5px; text-align: right; }
-      .footer { text-align: center; margin-top: 10px; font-size: 10px; }
-    `
-
-    printWindow.document.write(`
-      <html>
-        <head>
-          <title>Recibo de Venda</title>
-          <style>${formato === 'A4' ? estiloA4 : estiloCupom}</style>
-        </head>
-        <body>
-          <div class="header">
-            <h2>RECIBO DE VENDA</h2>
-            <div class="info">
-              <p><strong>CNPJ:</strong> 40.886.747/0001-80</p>
-              <p><strong>WhatsApp:</strong> (11)97209-8349</p>
-              <p><strong>Endereço:</strong> Rua Martim Tenório, 65 - Lapa</p>
-              <p>São Paulo</p>
-            </div>
-          </div>
-          <div class="info">
-            <p><strong>Data:</strong> ${vendaParaImprimir.data.toLocaleDateString('pt-BR')} ${vendaParaImprimir.data.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</p>
-            <p><strong>Cliente:</strong> ${vendaParaImprimir.cliente}</p>
-            <p><strong>Pagamento:</strong> ${vendaParaImprimir.pagamento}</p>
-          </div>
-          <div class="info">
-            <h3>Produtos:</h3>
-            ${produtos}
-          </div>
-          <div class="total">
-            <p>TOTAL: R$ ${vendaParaImprimir.total.toFixed(2)}</p>
-          </div>
-          <div class="footer">
-            <p>Obrigado pela preferência!</p>
-          </div>
-            <div class="info">
-              <h3>_________________________________________</h3>
-              <h4>Condições Gerais: É obrigatória a apresentação do produto na embalagem original com todos os acessórios.</h4>
-              <h4>O produto e os selos de garantia não podem apresentar sinais de violação ou rasuras.</h4>
-              <h4>Garantia de fones da marca Kaidi: 1 ano.</h4>
-              <h4>Garantia de carregadores da marca Kaidi e Peining: 6 meses.</h4>
-              <h4>Garantia de peças: 3 meses.</h4>
-              <h4>Garantia de demais produtos: 3 meses.</h4>
-              <h4>A garantia não será válida se o produto for danificado por uso inadequado, água, impacto, ou se houver tentativa de reparo por terceiros.</h4>
-              <h2>Telas que apresentarem riscos, quebras, flex rasgado ou não estiverem livres de colas ou silicones não serão substituídas.</h2>
-          </div>
-        </body>
-      </html>
-    `)
-    printWindow.document.close()
-    printWindow.print()
     setImprimirModalOpen(false)
     setVendaParaImprimir(null)
   }
@@ -134,53 +69,54 @@ export default function Relatorios() {
 
   useEffect(() => {
     async function load() {
-      // buscar clientes para mapear ids -> nomes
-      let clientesMap: Record<string, string> = {}
-      try {
-        const response = await supabase.from('clientes_lojistas').select('id, nome_loja')
-        const clientesData = response.data
-        if (clientesData) {
-          clientesData.forEach((c: any) => {
-            clientesMap[c.id] = c.nome_loja
-          })
-        }
-      } catch (e) {
-        // falha ao buscar não impede uso de localStorage
-      }
+      const [clientesRes, fornecedoresRes, produtosRes, vendasRes, assistenciasRes] = await Promise.all([
+        supabase.from('clientes_lojistas').select('id, nome_loja'),
+        supabase.from('fornecedores').select('id, nome'),
+        supabase.from('produtos').select('id, nome'),
+        supabase
+          .from('vendas')
+          .select('id, cliente_lojista_id, fornecedor_id, metodo_pagamento, valor_total, created_at')
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('ordens_servico')
+          .select('id, created_at, cliente_id, aparelho, modelo, valor, metodo_pagamento, parcelas, status')
+          .in('status', ['Concluído', 'Concluída'])
+          .order('created_at', { ascending: false }),
+      ])
 
-      // Buscar fornecedores para mapear ids -> nomes
-      let fornecedoresMap: Record<string, string> = {}
-      try {
-        const response = await supabase.from('fornecedores').select('id, nome')
-        const fornecedoresData = response.data
-        if (fornecedoresData) {
-          fornecedoresData.forEach((f: any) => {
-            fornecedoresMap[f.id] = f.nome
-          })
-        }
-      } catch (e) {
-        // falha ao buscar não impede funcionamento
-      }
+      const clientesMap: Record<string, string> = {}
+      ;(clientesRes.data || []).forEach((c: any) => {
+        clientesMap[c.id] = c.nome_loja
+      })
 
-      // Buscar produtos para mapear ids -> nomes
-      let produtosMap: Record<string, string> = {}
-      try {
-        const response = await supabase.from('produtos').select('id, nome')
-        const produtosData = response.data
-        if (produtosData) {
-          produtosData.forEach((p: any) => {
-            produtosMap[p.id] = p.nome
-          })
-        }
-      } catch (e) {
-        // falha ao buscar não impede funcionamento
-      }
+      const fornecedoresMap: Record<string, string> = {}
+      ;(fornecedoresRes.data || []).forEach((f: any) => {
+        fornecedoresMap[f.id] = f.nome
+      })
 
-      // Buscar vendas do Supabase
-      const { data: vendas, error: vendasError } = await supabase
-        .from('vendas')
-        .select('*')
-        .order('created_at', { ascending: false })
+      const produtosMap: Record<string, string> = {}
+      ;(produtosRes.data || []).forEach((p: any) => {
+        produtosMap[p.id] = p.nome
+      })
+
+      const vendas = vendasRes.data || []
+      const vendasError = vendasRes.error
+
+      const vendaIds = vendas.map((v: any) => v.id)
+      const { data: itensVendaLote = [] } = vendaIds.length > 0
+        ? await supabase
+            .from('itens_venda')
+            .select('venda_id, produto_id, quantidade, preco_unitario')
+            .in('venda_id', vendaIds)
+        : { data: [] as any[] }
+
+      const itensPorVenda: Record<string, any[]> = {}
+      itensVendaLote.forEach((item: any) => {
+        if (!itensPorVenda[item.venda_id]) {
+          itensPorVenda[item.venda_id] = []
+        }
+        itensPorVenda[item.venda_id].push(item)
+      })
 
       let totalVendas = 0
       let totalValor = 0
@@ -191,42 +127,34 @@ export default function Relatorios() {
       if (!vendasError && vendas) {
         totalVendas = vendas.length
 
-        // Para cada venda, buscar seus itens
         for (const venda of vendas) {
-          const { data: itensVenda, error: itensError } = await supabase
-            .from('itens_venda')
-            .select('*')
-            .eq('venda_id', venda.id)
+          const itensVenda = itensPorVenda[venda.id] || []
+          const itensComNomes = itensVenda.map((item: any) => ({
+            ...item,
+            preco: item.preco_unitario || 0,
+            nome: produtosMap[item.produto_id] || 'Produto não encontrado'
+          }))
 
-          if (!itensError && itensVenda) {
-            const itensComNomes = itensVenda.map((item: any) => ({
-              ...item,
-              nome: produtosMap[item.produto_id] || 'Produto não encontrado'
-            }))
+          totalValor += venda.valor_total || 0
+          itensVendidos += itensVenda.length
 
-            totalValor += venda.valor_total || 0
-            itensVendidos += itensVenda.length
+          itensVenda.forEach((item: any) => {
+            const nome = produtosMap[item.produto_id] || 'Produto não encontrado'
+            produtosCount[nome] = (produtosCount[nome] || 0) + item.quantidade
+          })
 
-            // Calcular produtos mais vendidos
-            itensVenda.forEach((item: any) => {
-              const nome = produtosMap[item.produto_id] || 'Produto não encontrado'
-              produtosCount[nome] = (produtosCount[nome] || 0) + item.quantidade
-            })
+          const clienteNome = clientesMap[venda.cliente_lojista_id] || 'Cliente não informado'
+          const fornecedorNome = fornecedoresMap[venda.fornecedor_id] || null
 
-            // Montar lista de vendas realizadas
-            const clienteNome = clientesMap[venda.cliente_lojista_id] || 'Cliente não informado'
-            const fornecedorNome = fornecedoresMap[venda.fornecedor_id] || null
-
-            vendasDetalhadas.push({
-              id: venda.id,
-              data: new Date(venda.created_at),
-              cliente: clienteNome,
-              pagamento: venda.metodo_pagamento || 'N/A',
-              fornecedorNome: fornecedorNome,
-              itens: itensComNomes,
-              total: venda.valor_total || 0
-            })
-          }
+          vendasDetalhadas.push({
+            id: venda.id,
+            data: new Date(venda.created_at),
+            cliente: clienteNome,
+            pagamento: venda.metodo_pagamento || 'N/A',
+            fornecedorNome: fornecedorNome,
+            itens: itensComNomes,
+            total: venda.valor_total || 0
+          })
         }
       }
 
@@ -251,12 +179,8 @@ export default function Relatorios() {
       vendasDetalhadas.sort((a: any, b: any) => b.data.getTime() - a.data.getTime())
       setListaVendas(vendasDetalhadas.slice(0, 5))
 
-      // Buscar assistências realizadas (ordens de serviço concluídas)
-      const { data: assistencias, error: assistenciasError } = await supabase
-        .from('ordens_servico')
-        .select('*')
-        .in('status', ['Concluído', 'Concluída'])
-        .order('created_at', { ascending: false })
+      const assistencias = assistenciasRes.data || []
+      const assistenciasError = assistenciasRes.error
 
       if (!assistenciasError && assistencias) {
         const assistenciasDetalhadas = assistencias.map((assistencia: any) => ({

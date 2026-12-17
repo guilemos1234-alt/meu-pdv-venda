@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { Lock, LogIn, Eye, EyeOff } from 'lucide-react'
@@ -13,10 +13,31 @@ export default function LoginPage() {
   const [error, setError] = useState('')
   const router = useRouter()
 
+  useEffect(() => {
+    const clearSessionOnLoginScreen = async () => {
+      const { data: { session } } = await supabase.auth.getSession()
+
+      if (session) {
+        await supabase.auth.signOut()
+        setError('Sessão encerrada. Faça login novamente.')
+      }
+    }
+
+    clearSessionOnLoginScreen()
+  }, [])
+
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault()
     setLoading(true)
     setError('')
+
+    const hasSupabaseConfig = !!process.env.NEXT_PUBLIC_SUPABASE_URL && !!process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+
+    if (!hasSupabaseConfig) {
+      setError('Configuração do Supabase ausente. Verifique as variáveis NEXT_PUBLIC_SUPABASE_URL e NEXT_PUBLIC_SUPABASE_ANON_KEY no arquivo .env.local.')
+      setLoading(false)
+      return
+    }
 
     console.log('Tentando login com:', email)
     console.log('Supabase URL:', process.env.NEXT_PUBLIC_SUPABASE_URL)
@@ -38,7 +59,8 @@ export default function LoginPage() {
 
       if (data.user) {
         console.log('Login bem-sucedido:', data.user)
-        router.push('/')
+        setLoading(false)
+        router.replace('/')
         router.refresh()
       } else {
         console.error('Usuário não encontrado')

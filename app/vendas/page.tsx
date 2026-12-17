@@ -4,6 +4,7 @@ import { useState, useEffect, type FormEvent } from 'react'
 import Link from 'next/link'
 import { supabase, Produto, ClienteLojista } from '@/lib/supabase'
 import { formatPhone, formatCpfCnpj } from '@/lib/utils'
+import { printSaleReceipt } from '@/lib/sale-receipt'
 import { Plus, Trash2, Save, ShoppingCart, CreditCard, Store, Package, Search, Receipt, CheckCircle, Tag, Percent, Truck } from 'lucide-react'
 
 interface ItemVenda {
@@ -24,6 +25,8 @@ export default function VendasPage() {
   const [fornecedorSelecionado, setFornecedorSelecionado] = useState('')
   const [fornecedores, setFornecedores] = useState<{id: string, nome: string}[]>([])
   const [tipoTransacaoFornecedor, setTipoTransacaoFornecedor] = useState<'deposito' | 'pagamento'>('deposito')
+  const [imprimirAoFinalizar, setImprimirAoFinalizar] = useState(false)
+  const [formatoImpressao, setFormatoImpressao] = useState<'A4' | 'Cupom80mm'>('A4')
   const [loading, setLoading] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
   const [novoClienteAberto, setNovoClienteAberto] = useState(false)
@@ -43,7 +46,12 @@ export default function VendasPage() {
   }, [])
 
   async function fetchProdutos() {
-    const { data } = await supabase.from('produtos').select('*').order('nome').not('oculto', 'eq', true)
+    const { data } = await supabase
+      .from('produtos')
+      .select('*')
+      .gt('estoque_atual', 0)
+      .not('oculto', 'eq', true)
+      .order('nome')
     setProdutos(data || [])
   }
 
@@ -118,6 +126,26 @@ export default function VendasPage() {
     ? (valorTotal * descontoNumero / 100) 
     : descontoNumero
   const valorFinal = Math.max(0, valorTotal - valorDescontoCalculado)
+
+  function imprimirCupomVenda(venda: {
+    id: string
+    total: number
+    itens: { nome: string; quantidade: number; preco: number }[]
+    clienteNome: string
+    metodoPagamento: string
+    data: Date
+  }) {
+    printSaleReceipt(
+      {
+        data: venda.data,
+        cliente: venda.clienteNome || 'Venda avulsa',
+        pagamento: venda.metodoPagamento,
+        total: venda.total,
+        itens: venda.itens,
+      },
+      formatoImpressao
+    )
+  }
 
   async function finalizarVenda() {
     if (itens.length === 0) {
@@ -268,14 +296,22 @@ export default function VendasPage() {
     } else if (itensInseridosComSucesso === 0 && itensParaInserir.length > 0) {
       alert('ERRO: Nenhum item foi salvo! Verifique o console para detalhes.')
     } else {
-      alert(`Venda registrada com sucesso! ${itensInseridosComSucesso} item(s) salvo(s).`)
-      
-      // Perguntar se deseja imprimir
-      if (confirm('Deseja imprimir o cupom da venda?')) {
-        // Aqui você pode adicionar a lógica de impressão
-        // Por enquanto, apenas mostra um alerta
-        alert('Funcionalidade de impressão será implementada em breve.')
+      if (imprimirAoFinalizar) {
+        imprimirCupomVenda({
+          id: String(vendaData.id),
+          total: valorFinal,
+          itens: itens.map((item) => ({
+            nome: item.produto_nome,
+            quantidade: item.quantidade,
+            preco: item.preco_unitario,
+          })),
+          clienteNome: clienteNome || 'Venda avulsa',
+          metodoPagamento,
+          data: new Date(vendaData.created_at || new Date().toISOString()),
+        })
       }
+
+      alert(`Venda registrada com sucesso! ${itensInseridosComSucesso} item(s) salvo(s).${imprimirAoFinalizar ? ' Cupom enviado para impressao.' : ''}`)
     }
     setItens([])
     setClienteSelecionado('')
@@ -768,6 +804,46 @@ export default function VendasPage() {
                         <span className="text-lg font-bold text-slate-900">Total</span>
                         <span className="text-3xl font-bold text-purple-600">R$ {valorFinal.toFixed(2)}</span>
                       </div>
+
+                      <label className="flex items-center gap-3 mb-4 p-3 bg-gray-50 rounded-xl border border-gray-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={imprimirAoFinalizar}
+                          onChange={(e) => setImprimirAoFinalizar(e.target.checked)}
+                          className="w-4 h-4 text-purple-600 rounded border-gray-300 focus:ring-purple-500"
+                        />
+                        <span className="text-sm font-medium text-slate-700">Imprimir cupom ao finalizar venda</span>
+                      </label>
+
+                      {imprimirAoFinalizar && (
+                        <div className="mb-4">
+                          <label className="block text-sm font-medium text-slate-700 mb-2">Formato de impressão</label>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setFormatoImpressao('A4')}
+                              className={`px-4 py-2 rounded-xl text-sm font-medium transition-all ${
+                                formatoImpressao === 'A4'
+                                  ? 'bg-blue-600 text-white shadow-md'
+                                  : 'bg-gray-50 text-gray-600 hover:bg-gray-100'
+                              }`}
+                            >
+                              A4
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setFormatoImpressao('Cupom80mm')}
+                              className={`px-4 py-2 rounded-xl text-sm font-medium transition-all ${
+                                formatoImpressao === 'Cupom80mm'
+                                  ? 'bg-green-600 text-white shadow-md'
+                                  : 'bg-gray-50 text-gray-600 hover:bg-gray-100'
+                              }`}
+                            >
+                              Cupom 80mm
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       <button
                         onClick={finalizarVenda}

@@ -3,13 +3,22 @@
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { supabase, OrdemServico, ClienteLojista, ItemOrdemServico } from '@/lib/supabase'
+import { printHtmlContent } from '@/lib/print'
+import { jsPDF } from 'jspdf'
 import { Plus, Edit, Trash2, Search, Wrench, ArrowRight, Filter, Calendar, Clock, CheckCircle, AlertCircle, XCircle, Loader2, Printer, Eye, MessageCircle } from 'lucide-react'
+
+const ORDENS_POR_PAGINA = 9
+const TAMANHO_PAGINA_RANKING = 1000
 
 export default function OrdensServicoPage() {
   const [ordens, setOrdens] = useState<(OrdemServico & { cliente: ClienteLojista | null })[]>([])
+  const [rankingAparelhos, setRankingAparelhos] = useState<{ nome: string; quantidade: number }[]>([])
+  const [rankingLoading, setRankingLoading] = useState(true)
+  const [rankingError, setRankingError] = useState(false)
   const [loading, setLoading] = useState(true)
   const [searchTerm, setSearchTerm] = useState('')
   const [statusFilter, setStatusFilter] = useState<string>('')
+  const [currentPage, setCurrentPage] = useState(1)
   const [selectedOrdem, setSelectedOrdem] = useState<(OrdemServico & { cliente: ClienteLojista | null; pecas?: ItemOrdemServico[] }) | null>(null)
   const [concluirModalOpen, setConcluirModalOpen] = useState(false)
   const [ordemParaConcluir, setOrdemParaConcluir] = useState<string | null>(null)
@@ -18,6 +27,7 @@ export default function OrdensServicoPage() {
 
   useEffect(() => {
     fetchOrdens()
+    fetchRankingAparelhos()
   }, [])
 
   async function fetchOrdens() {
@@ -29,24 +39,100 @@ export default function OrdensServicoPage() {
     if (error) {
       console.error('Erro ao buscar ordens:', error)
     } else {
-      // Buscar clientes separadamente para cada ordem
-      const ordensComClientes = await Promise.all(
-        (data || []).map(async (ordem) => {
-          let cliente = null
-          if (ordem.cliente_id) {
-            const { data: clienteData } = await supabase
-              .from('clientes_lojistas')
-              .select('id, nome_loja, whatsapp, email')
-              .eq('id', ordem.cliente_id)
-              .single()
-            cliente = clienteData
-          }
-          return { ...ordem, cliente }
-        })
-      )
+      // Carrega clientes em lote para evitar uma consulta por ordem.
+      const clienteIds = Array.from(
+        new Set((data || []).map((ordem) => ordem.cliente_id).filter(Boolean))
+      ) as string[]
+
+      let clientesMap = new Map<string, ClienteLojista>()
+      if (clienteIds.length > 0) {
+        const { data: clientesData, error: clientesError } = await supabase
+          .from('clientes_lojistas')
+          .select('id, nome_loja, whatsapp, email')
+          .in('id', clienteIds)
+
+        if (clientesError) {
+          console.error('Erro ao buscar clientes das ordens:', clientesError)
+        } else {
+          clientesMap = new Map((clientesData || []).map((cliente) => [cliente.id, cliente as ClienteLojista]))
+        }
+      }
+
+      const ordensComClientes = (data || []).map((ordem) => ({
+        ...ordem,
+        cliente: ordem.cliente_id ? clientesMap.get(ordem.cliente_id) || null : null,
+      }))
+
       setOrdens(ordensComClientes)
     }
     setLoading(false)
+  }
+
+  async function fetchRankingAparelhos() {
+    const registros: { aparelho: string | null; modelo: string | null; status: string }[] = []
+    let offset = 0
+    let totalRegistros = 0
+
+    do {
+      const { data, error, count } = await supabase
+        .from('ordens_servico')
+        .select('aparelho, modelo, status', { count: 'exact' })
+        .order('id', { ascending: true })
+        .range(offset, offset + TAMANHO_PAGINA_RANKING - 1)
+
+      if (error) {
+        console.error('Erro ao carregar ranking de aparelhos:', error)
+        setRankingError(true)
+        setRankingLoading(false)
+        return
+      }
+
+      if (offset === 0) {
+        if (count === null) {
+          console.error('Erro ao carregar ranking de aparelhos: não foi possível contar os registros.')
+          setRankingError(true)
+          setRankingLoading(false)
+          return
+        }
+        totalRegistros = count
+      }
+
+      const pagina = data || []
+      if (pagina.length === 0 && offset < totalRegistros) {
+        console.error('Erro ao carregar ranking de aparelhos: a paginação terminou antes de carregar todos os registros.')
+        setRankingError(true)
+        setRankingLoading(false)
+        return
+      }
+
+      registros.push(...pagina)
+      offset += pagina.length
+    } while (offset < totalRegistros)
+
+    const aparelhosPorConsertos = new Map<string, { nome: string; quantidade: number }>()
+    registros.forEach((ordem) => {
+      if (ordem.status !== 'Concluído' && ordem.status !== 'Concluída') return
+
+      const aparelho = (ordem.aparelho || '').trim().replace(/\s+/g, ' ')
+      if (!aparelho) return
+
+      const modelo = (ordem.modelo || '').trim().replace(/\s+/g, ' ')
+      const chave = `${aparelho.toLocaleLowerCase('pt-BR')}|${modelo.toLocaleLowerCase('pt-BR')}`
+      const nome = modelo ? `${aparelho} · ${modelo}` : aparelho
+      const existente = aparelhosPorConsertos.get(chave)
+
+      if (existente) {
+        existente.quantidade += 1
+      } else {
+        aparelhosPorConsertos.set(chave, { nome, quantidade: 1 })
+      }
+    })
+
+    setRankingAparelhos(
+      Array.from(aparelhosPorConsertos.values())
+        .sort((a, b) => b.quantidade - a.quantidade || a.nome.localeCompare(b.nome, 'pt-BR'))
+    )
+    setRankingLoading(false)
   }
 
   async function deleteOrdem(id: string) {
@@ -68,153 +154,145 @@ export default function OrdensServicoPage() {
     setConcluirModalOpen(true)
   }
 
-  async function abrirModalImprimir(ordem: OrdemServico & { cliente: ClienteLojista | null }) {
-    // Buscar peças da ordem
-    const { data: pecasData } = await supabase
-      .from('itens_ordem_servico')
-      .select('*')
-      .eq('ordem_servico_id', ordem.id)
-
-    // Imprimir diretamente sem modal
-    const ordemParaImprimir = { ...ordem, pecas: pecasData || [] }
-
-    const printWindow = window.open('', '_blank')
-    if (!printWindow) return
-
+  function buildOrdemServicoHtml(ordemParaImprimir: any) {
     const estiloA4 = `
       @page { margin: 0; }
-      body { font-family: Arial, sans-serif; margin: 0; padding: 20px; font-size: 11px; line-height: 1.3; }
-      .container { max-width: 210mm; margin: 0 auto; border: 2px solid #000; }
-      .header { background: linear-gradient(135deg, #1e40af 0%, #3b82f6 100%); color: white; padding: 15px; text-align: center; }
+      * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      body { font-family: Arial, sans-serif; margin: 0; padding: 20px; font-size: 11px; line-height: 1.3; color: #111827; }
+      .container { max-width: 210mm; margin: 0 auto; border: 2px solid #000; background: #fff; }
+      .header { background: #111827; color: #fff; padding: 15px; text-align: center; }
       .header h1 { margin: 0; font-size: 18px; }
       .header p { margin: 5px 0 0 0; font-size: 10px; }
       .content { padding: 15px; }
       .section { margin-bottom: 15px; }
-      .section-title { background: #f3f4f6; padding: 8px 12px; font-weight: bold; color: #1f2937; margin-bottom: 10px; border-left: 4px solid #1e40af; }
+      .section-title { background: #f3f4f6; padding: 8px 12px; font-weight: bold; color: #111827; margin-bottom: 10px; border-left: 4px solid #111827; }
       .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
       .info-item { display: flex; }
-      .info-label { font-weight: bold; color: #374151; min-width: 100px; }
-      .info-value { color: #6b7280; }
+      .info-label { font-weight: bold; color: #111827; min-width: 100px; }
+      .info-value { color: #1f2937; }
       .pecas-table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-      .pecas-table th { background: #f9fafb; padding: 8px; text-align: left; font-weight: bold; border-bottom: 2px solid #e5e7eb; }
-      .pecas-table td { padding: 8px; border-bottom: 1px solid #e5e7eb; }
-      .terms { background: #fef2f2; padding: 12px; border-left: 4px solid #dc2626; margin-top: 15px; font-size: 9px; }
-      .terms h3 { margin: 0 0 8px 0; color: #dc2626; font-size: 10px; }
-      .terms p { margin: 4px 0; }
+      .pecas-table th { background: #e5e7eb; color: #111827; padding: 8px; text-align: left; font-weight: bold; border-bottom: 2px solid #111827; }
+      .pecas-table td { padding: 8px; border-bottom: 1px solid #111827; color: #111827; }
+      .terms { background: #f3f4f6; padding: 12px; border-left: 4px solid #111827; margin-top: 15px; font-size: 9px; color: #111827; }
+      .terms h3 { margin: 0 0 8px 0; color: #111827; font-size: 10px; }
+      .terms p { margin: 4px 0; color: #111827; }
       .signature { margin-top: 20px; display: grid; grid-template-columns: 1fr 1fr; gap: 40px; }
-      .signature-box { text-align: center; padding-top: 40px; border-top: 1px solid #000; }
+      .signature-box { text-align: center; padding-top: 40px; border-top: 1px solid #000; color: #111827; }
     `
 
     const dataEntrada = ordemParaImprimir.data_entrada ? new Date(ordemParaImprimir.data_entrada).toLocaleDateString('pt-BR') : 'N/A'
     const dataPrevisao = ordemParaImprimir.data_previsao_entrega ? formatDateString(ordemParaImprimir.data_previsao_entrega) : 'A definir'
 
-    printWindow.document.write(`
-      <html>
-        <head>
-          <title>Ordem de Serviço</title>
-          <style>${estiloA4}</style>
-        </head>
-        <body>
-          <div class="container">
-            <div class="header">
-              <h1>ORDEM DE SERVIÇO - ULTRA CELL</h1>
-              <p>CNPJ: 40.886.908/0001-69 | WhatsApp: (11)97209-8349</p>
-              <p>Rua Martim Tenório, 65 - Lapa - São Paulo</p>
-            </div>
+    return `
+      <style>${estiloA4}</style>
+      <div class="container">
+        <div class="header">
+          <h1>ORDEM DE SERVIÇO - ULTRA CELL</h1>
+          <p>CNPJ: 40.886.908/0001-69 | WhatsApp: (11)97209-8349</p>
+          <p>Rua Martim Tenório, 65 - Lapa - São Paulo</p>
+        </div>
 
-            <div class="content">
-              <div class="section">
-                <div class="section-title">DADOS DO CLIENTE</div>
-                <div class="info-grid">
-                  <div class="info-item">
-                    <span class="info-label">Nome:</span>
-                    <span class="info-value">${ordemParaImprimir.cliente?.nome_loja || 'Cliente não informado'}</span>
-                  </div>
-                  <div class="info-item">
-                    <span class="info-label">Data Entrada:</span>
-                    <span class="info-value">${dataEntrada}</span>
-                  </div>
-                </div>
+        <div class="content">
+          <div class="section">
+            <div class="section-title">DADOS DO CLIENTE</div>
+            <div class="info-grid">
+              <div class="info-item">
+                <span class="info-label">Nome:</span>
+                <span class="info-value">${ordemParaImprimir.cliente?.nome_loja || 'Cliente não informado'}</span>
               </div>
-
-              <div class="section">
-                <div class="section-title">DADOS DO APARELHO</div>
-                <div class="info-grid">
-                  <div class="info-item">
-                    <span class="info-label">Aparelho:</span>
-                    <span class="info-value">${ordemParaImprimir.aparelho || 'N/A'}</span>
-                  </div>
-                  <div class="info-item">
-                    <span class="info-label">Modelo:</span>
-                    <span class="info-value">${ordemParaImprimir.modelo || 'N/A'}</span>
-                  </div>
-                  <div class="info-item">
-                    <span class="info-label">Problema:</span>
-                    <span class="info-value">${ordemParaImprimir.problema_descricao || 'N/A'}</span>
-                  </div>
-                  <div class="info-item">
-                    <span class="info-label">Previsão:</span>
-                    <span class="info-value">${dataPrevisao}</span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="section">
-                <div class="section-title">SERVIÇO REALIZADO</div>
-                <div class="info-grid">
-                  <div class="info-item">
-                    <span class="info-label">Serviço:</span>
-                    <span class="info-value">${ordemParaImprimir.solucao || 'N/A'}</span>
-                  </div>
-                  <div class="info-item">
-                    <span class="info-label">Valor:</span>
-                    <span class="info-value">${ordemParaImprimir.valor ? 'R$ ' + ordemParaImprimir.valor.toFixed(2) : 'A definir'}</span>
-                  </div>
-                  <div class="info-item">
-                    <span class="info-label">Status:</span>
-                    <span class="info-value">${ordemParaImprimir.status}</span>
-                  </div>
-                </div>
-                ${ordemParaImprimir.pecas && ordemParaImprimir.pecas.length > 0 ? `
-                  <table class="pecas-table">
-                    <thead>
-                      <tr>
-                        <th>Peça</th>
-                        <th>Qtd</th>
-                        <th>Preço</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      ${ordemParaImprimir.pecas.map(peca => `
-                        <tr>
-                          <td>${peca.peca_nome}</td>
-                          <td>${peca.quantidade}</td>
-                          <td>${peca.preco_venda ? 'R$ ' + peca.preco_venda.toFixed(2) : '-'}</td>
-                        </tr>
-                      `).join('')}
-                    </tbody>
-                  </table>
-                ` : ''}
-              </div>
-
-              <div class="terms">
-                <h3>⚠️ TERMOS DE GARANTIA E ABANDONO</h3>
-                <p><strong>GARANTIA:</strong> 180 dias para telas OLED/original e baterias, 90 dias para outros serviços. Não cobre danos por uso inadequado, queda, líquidos ou reparo por terceiros.</p>
-                <p><strong>ABANDONO:</strong> Equipamento abandonado após 30 dias da notificação. Taxa de armazenamento: R$ 5,00/dia. Após 60 dias, pode ser descartado.</p>
-                <p><strong>APARELHO DESLIGADO:</strong> Garantia cobre apenas o serviço realizado, não avarias não testadas no recebimento.</p>
-              </div>
-
-              <div class="signature">
-                <div class="signature-box">Cliente</div>
-                <div class="signature-box">Ultra Cell</div>
+              <div class="info-item">
+                <span class="info-label">Data Entrada:</span>
+                <span class="info-value">${dataEntrada}</span>
               </div>
             </div>
           </div>
-        </body>
-      </html>
-    `)
-    printWindow.document.close()
-    printWindow.print()
+
+          <div class="section">
+            <div class="section-title">DADOS DO APARELHO</div>
+            <div class="info-grid">
+              <div class="info-item">
+                <span class="info-label">Aparelho:</span>
+                <span class="info-value">${ordemParaImprimir.aparelho || 'N/A'}</span>
+              </div>
+              <div class="info-item">
+                <span class="info-label">Modelo:</span>
+                <span class="info-value">${ordemParaImprimir.modelo || 'N/A'}</span>
+              </div>
+              <div class="info-item">
+                <span class="info-label">Problema:</span>
+                <span class="info-value">${ordemParaImprimir.problema_descricao || 'N/A'}</span>
+              </div>
+              <div class="info-item">
+                <span class="info-label">Previsão:</span>
+                <span class="info-value">${dataPrevisao}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section-title">SERVIÇO REALIZADO</div>
+            <div class="info-grid">
+              <div class="info-item">
+                <span class="info-label">Serviço:</span>
+                <span class="info-value">${ordemParaImprimir.solucao || 'N/A'}</span>
+              </div>
+              <div class="info-item">
+                <span class="info-label">Valor:</span>
+                <span class="info-value">${ordemParaImprimir.valor ? 'R$ ' + ordemParaImprimir.valor.toFixed(2) : 'A definir'}</span>
+              </div>
+              <div class="info-item">
+                <span class="info-label">Status:</span>
+                <span class="info-value">${ordemParaImprimir.status}</span>
+              </div>
+            </div>
+            ${ordemParaImprimir.pecas && ordemParaImprimir.pecas.length > 0 ? `
+              <table class="pecas-table">
+                <thead>
+                  <tr>
+                    <th>Peça</th>
+                    <th>Qtd</th>
+                    <th>Preço</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${ordemParaImprimir.pecas.map((peca: any) => `
+                    <tr>
+                      <td>${peca.peca_nome}</td>
+                      <td>${peca.quantidade}</td>
+                      <td>${peca.preco_venda ? 'R$ ' + peca.preco_venda.toFixed(2) : '-'}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            ` : ''}
+          </div>
+
+          <div class="terms">
+            <h3>⚠️ TERMOS DE GARANTIA E ABANDONO</h3>
+            <p><strong>GARANTIA:</strong> 180 dias para telas OLED/original e baterias, 90 dias para outros serviços. Não cobre danos por uso inadequado, queda, líquidos ou reparo por terceiros.</p>
+            <p><strong>ABANDONO:</strong> Equipamento abandonado após 30 dias da notificação. Taxa de armazenamento: R$ 5,00/dia. Após 60 dias, pode ser descartado.</p>
+            <p><strong>APARELHO DESLIGADO:</strong> Garantia cobre apenas o serviço realizado, não avarias não testadas no recebimento.</p>
+          </div>
+
+          <div class="signature">
+            <div class="signature-box">Cliente</div>
+            <div class="signature-box">Ultra Cell</div>
+          </div>
+        </div>
+      </div>
+    `
+  }
+
+  async function abrirModalImprimir(ordem: OrdemServico & { cliente: ClienteLojista | null }) {
+    const { data: pecasData } = await supabase
+      .from('itens_ordem_servico')
+      .select('*')
+      .eq('ordem_servico_id', ordem.id)
+
+    const ordemParaImprimir = { ...ordem, pecas: pecasData || [] }
+    const html = buildOrdemServicoHtml(ordemParaImprimir)
+
+    printHtmlContent('Ordem de Serviço', html)
   }
 
   async function enviarWhatsApp(ordem: OrdemServico & { cliente: ClienteLojista | null }) {
@@ -223,159 +301,76 @@ export default function OrdensServicoPage() {
       return
     }
 
-    // Formatar o número para o formato do WhatsApp (apenas números, com 55 para Brasil)
     const numeroLimpo = ordem.cliente.whatsapp.replace(/\D/g, '')
     const numeroFormatado = numeroLimpo.startsWith('55') ? numeroLimpo : `55${numeroLimpo}`
 
-    // Gerar o PDF primeiro
     const { data: pecasData } = await supabase
       .from('itens_ordem_servico')
       .select('*')
       .eq('ordem_servico_id', ordem.id)
 
     const ordemParaImprimir = { ...ordem, pecas: pecasData || [] }
+    const html = buildOrdemServicoHtml(ordemParaImprimir)
 
-    const printWindow = window.open('', '_blank')
-    if (!printWindow) return
+    const pdfDoc = new jsPDF({ unit: 'pt', format: 'a4' })
+    const container = document.createElement('div')
+    container.innerHTML = html
+    container.style.width = '794px'
+    container.style.padding = '0'
+    container.style.margin = '0'
+    container.style.background = '#fff'
 
-    const estiloA4 = `
-      @page { margin: 0; }
-      body { font-family: Arial, sans-serif; margin: 0; padding: 20px; font-size: 11px; line-height: 1.3; }
-      .container { max-width: 210mm; margin: 0 auto; border: 2px solid #000; }
-      .header { background: linear-gradient(135deg, #1e40af 0%, #3b82f6 100%); color: white; padding: 15px; text-align: center; }
-      .header h1 { margin: 0; font-size: 18px; }
-      .header p { margin: 5px 0 0 0; font-size: 10px; }
-      .content { padding: 15px; }
-      .section { margin-bottom: 15px; }
-      .section-title { background: #f3f4f6; padding: 8px 12px; font-weight: bold; color: #1f2937; margin-bottom: 10px; border-left: 4px solid #1e40af; }
-      .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-      .info-item { display: flex; }
-      .info-label { font-weight: bold; color: #374151; min-width: 100px; }
-      .info-value { color: #6b7280; }
-      .pecas-table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-      .pecas-table th { background: #f9fafb; padding: 8px; text-align: left; font-weight: bold; border-bottom: 2px solid #e5e7eb; }
-      .pecas-table td { padding: 8px; border-bottom: 1px solid #e5e7eb; }
-      .terms { background: #fef2f2; padding: 12px; border-left: 4px solid #dc2626; margin-top: 15px; font-size: 9px; }
-      .terms h3 { margin: 0 0 8px 0; color: #dc2626; font-size: 10px; }
-      .terms p { margin: 4px 0; }
-      .signature { margin-top: 20px; display: grid; grid-template-columns: 1fr 1fr; gap: 40px; }
-      .signature-box { text-align: center; padding-top: 40px; border-top: 1px solid #000; }
-    `
+    const fileName = `ordem-servico-${ordem.id}.pdf`
+    const whatsappMessage = `Olá ${ordem.cliente.nome_loja}! Segue a ordem de serviço para o ${ordem.aparelho} modelo ${ordem.modelo || ''}.`
+    const shareUrl = `https://wa.me/${numeroFormatado}?text=${encodeURIComponent(whatsappMessage)}&source=web`
 
-    const dataEntrada = ordemParaImprimir.data_entrada ? new Date(ordemParaImprimir.data_entrada).toLocaleDateString('pt-BR') : 'N/A'
-    const dataPrevisao = ordemParaImprimir.data_previsao_entrega ? formatDateString(ordemParaImprimir.data_previsao_entrega) : 'A definir'
+    const pdfBlob = await new Promise<Blob>((resolve, reject) => {
+      pdfDoc.html(container, {
+        x: 0,
+        y: 0,
+        width: 595,
+        windowWidth: 794,
+        autoPaging: 'text',
+        callback: (doc) => {
+          try {
+            resolve(doc.output('blob'))
+          } catch (error) {
+            reject(error)
+          }
+        },
+      })
+    })
 
-    printWindow.document.write(`
-      <html>
-        <head>
-          <title>Ordem de Serviço - ${ordemParaImprimir.cliente?.nome_loja || 'Cliente'}</title>
-          <style>${estiloA4}</style>
-        </head>
-        <body>
-          <div class="container">
-            <div class="header">
-              <h1>ORDEM DE SERVIÇO - ULTRA CELL</h1>
-              <p>CNPJ: 40.886.908/0001-69 | WhatsApp: (11)97209-8349</p>
-              <p>Rua Martim Tenório, 65 - Lapa - São Paulo</p>
-            </div>
+    const fileUrl = URL.createObjectURL(pdfBlob)
 
-            <div class="content">
-              <div class="section">
-                <div class="section-title">DADOS DO CLIENTE</div>
-                <div class="info-grid">
-                  <div class="info-item">
-                    <span class="info-label">Nome:</span>
-                    <span class="info-value">${ordemParaImprimir.cliente?.nome_loja || 'Cliente não informado'}</span>
-                  </div>
-                  <div class="info-item">
-                    <span class="info-label">Data Entrada:</span>
-                    <span class="info-value">${dataEntrada}</span>
-                  </div>
-                </div>
-              </div>
+    const canShareFiles = !!navigator.share && navigator.userAgent.includes('Mobile')
+    if (canShareFiles) {
+      try {
+        const shareData = {
+          title: 'Ordem de Serviço',
+          text: whatsappMessage,
+          files: [new File([pdfBlob], fileName, { type: 'application/pdf' })],
+        }
+        if (navigator.canShare && navigator.canShare(shareData)) {
+          await navigator.share(shareData)
+          return
+        }
+      } catch (error) {
+        console.warn('Falha ao compartilhar PDF no WhatsApp:', error)
+      }
+    }
 
-              <div class="section">
-                <div class="section-title">DADOS DO APARELHO</div>
-                <div class="info-grid">
-                  <div class="info-item">
-                    <span class="info-label">Aparelho:</span>
-                    <span class="info-value">${ordemParaImprimir.aparelho || 'N/A'}</span>
-                  </div>
-                  <div class="info-item">
-                    <span class="info-label">Modelo:</span>
-                    <span class="info-value">${ordemParaImprimir.modelo || 'N/A'}</span>
-                  </div>
-                  <div class="info-item">
-                    <span class="info-label">Problema:</span>
-                    <span class="info-value">${ordemParaImprimir.problema_descricao || 'N/A'}</span>
-                  </div>
-                  <div class="info-item">
-                    <span class="info-label">Previsão:</span>
-                    <span class="info-value">${dataPrevisao}</span>
-                  </div>
-                </div>
-              </div>
+    const downloadLink = document.createElement('a')
+    downloadLink.href = fileUrl
+    downloadLink.download = fileName
+    downloadLink.target = '_blank'
+    downloadLink.rel = 'noopener noreferrer'
+    document.body.appendChild(downloadLink)
+    downloadLink.click()
+    downloadLink.remove()
 
-              <div class="section">
-                <div class="section-title">SERVIÇO REALIZADO</div>
-                <div class="info-grid">
-                  <div class="info-item">
-                    <span class="info-label">Serviço:</span>
-                    <span class="info-value">${ordemParaImprimir.solucao || 'N/A'}</span>
-                  </div>
-                  <div class="info-item">
-                    <span class="info-label">Valor:</span>
-                    <span class="info-value">${ordemParaImprimir.valor ? 'R$ ' + ordemParaImprimir.valor.toFixed(2) : 'A definir'}</span>
-                  </div>
-                  <div class="info-item">
-                    <span class="info-label">Status:</span>
-                    <span class="info-value">${ordemParaImprimir.status}</span>
-                  </div>
-                </div>
-                ${ordemParaImprimir.pecas && ordemParaImprimir.pecas.length > 0 ? `
-                  <table class="pecas-table">
-                    <thead>
-                      <tr>
-                        <th>Peça</th>
-                        <th>Qtd</th>
-                        <th>Preço</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      ${ordemParaImprimir.pecas.map(peca => `
-                        <tr>
-                          <td>${peca.peca_nome}</td>
-                          <td>${peca.quantidade}</td>
-                          <td>${peca.preco_venda ? 'R$ ' + peca.preco_venda.toFixed(2) : '-'}</td>
-                        </tr>
-                      `).join('')}
-                    </tbody>
-                  </table>
-                ` : ''}
-              </div>
-
-              <div class="terms">
-                <h3>⚠️ TERMOS DE GARANTIA E ABANDONO</h3>
-                <p><strong>GARANTIA:</strong> 180 dias para telas OLED/original e baterias, 90 dias para outros serviços. Não cobre danos por uso inadequado, queda, líquidos ou reparo por terceiros.</p>
-                <p><strong>ABANDONO:</strong> Equipamento abandonado após 30 dias da notificação. Taxa de armazenamento: R$ 5,00/dia. Após 60 dias, pode ser descartado.</p>
-                <p><strong>APARELHO DESLIGADO:</strong> Garantia cobre apenas o serviço realizado, não avarias não testadas no recebimento.</p>
-              </div>
-
-              <div class="signature">
-                <div class="signature-box">Cliente</div>
-                <div class="signature-box">Ultra Cell</div>
-              </div>
-            </div>
-          </div>
-        </body>
-      </html>
-    `)
-    printWindow.document.close()
-
-    // Abrir o WhatsApp Web com o número do cliente
-    const mensagem = `Olá ${ordem.cliente.nome_loja}! Segue a ordem de serviço para o ${ordem.aparelho} modelo ${ordem.modelo || ''}.`
-    const whatsappUrl = `https://wa.me/${numeroFormatado}?text=${encodeURIComponent(mensagem)}`
-    window.open(whatsappUrl, '_blank')
+    window.open(shareUrl, '_blank', 'noopener,noreferrer')
+    setTimeout(() => URL.revokeObjectURL(fileUrl), 15000)
   }
 
   const formatDateString = (value?: string | null) => {
@@ -428,6 +423,21 @@ export default function OrdensServicoPage() {
     
     return matchesSearch && matchesStatus
   })
+
+  useEffect(() => {
+    setCurrentPage(1)
+  }, [searchTerm, statusFilter])
+
+  useEffect(() => {
+    const totalPaginas = Math.max(1, Math.ceil(filteredOrdens.length / ORDENS_POR_PAGINA))
+    if (currentPage > totalPaginas) {
+      setCurrentPage(totalPaginas)
+    }
+  }, [filteredOrdens.length, currentPage])
+
+  const totalPaginas = Math.max(1, Math.ceil(filteredOrdens.length / ORDENS_POR_PAGINA))
+  const inicioPagina = (currentPage - 1) * ORDENS_POR_PAGINA
+  const ordensPaginadas = filteredOrdens.slice(inicioPagina, inicioPagina + ORDENS_POR_PAGINA)
 
   const statusColors = {
     'Pendente': { bg: 'bg-yellow-100', text: 'text-yellow-700', icon: AlertCircle, border: 'border-yellow-200' },
@@ -504,6 +514,44 @@ export default function OrdensServicoPage() {
         </div>
       </section>
 
+      <section className="px-4 pt-8">
+        <div className="max-w-7xl mx-auto bg-white rounded-2xl shadow-sm border border-orange-100 p-6">
+          <div className="flex items-center gap-3 mb-5">
+            <div className="w-10 h-10 bg-orange-100 rounded-xl flex items-center justify-center">
+              <Wrench className="w-5 h-5 text-orange-600" />
+            </div>
+            <div>
+              <h2 className="text-xl font-bold text-slate-900">Aparelhos mais consertados</h2>
+              <p className="text-sm text-gray-500">Ranking de modelos em ordens concluídas</p>
+            </div>
+          </div>
+
+          {rankingLoading ? (
+            <p className="text-sm text-gray-500 py-4">Carregando aparelhos...</p>
+          ) : rankingError ? (
+            <p className="text-sm text-red-600 py-4">Não foi possível carregar o ranking de aparelhos.</p>
+          ) : rankingAparelhos.length > 0 ? (
+            <ol className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {rankingAparelhos.map((item, index) => (
+                <li key={item.nome} className="flex items-center justify-between gap-4 rounded-xl bg-gray-50 px-4 py-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-8 h-8 flex-shrink-0 rounded-full bg-orange-100 text-orange-700 font-bold flex items-center justify-center">
+                      {index + 1}
+                    </span>
+                    <span className="font-medium text-slate-900 truncate">{item.nome}</span>
+                  </div>
+                  <span className="text-sm font-semibold text-orange-700 whitespace-nowrap">
+                    {item.quantidade} {item.quantidade === 1 ? 'conserto' : 'consertos'}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="text-sm text-gray-500 py-4">Nenhuma ordem concluída para compor o ranking.</p>
+          )}
+        </div>
+      </section>
+
       {/* Search and Filter */}
       <section className="py-8 px-4">
         <div className="max-w-7xl mx-auto">
@@ -542,7 +590,7 @@ export default function OrdensServicoPage() {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {filteredOrdens.map((ordem) => {
+              {ordensPaginadas.map((ordem) => {
                 const statusStyle = statusColors[ordem.status]
                 const StatusIcon = statusStyle.icon
                 return (
@@ -650,6 +698,36 @@ export default function OrdensServicoPage() {
                   </div>
                 )
               })}
+            </div>
+          )}
+
+          {!loading && filteredOrdens.length > 0 && (
+            <div className="mt-8 flex flex-col md:flex-row items-center justify-between gap-4">
+              <p className="text-sm text-gray-600">
+                Mostrando {inicioPagina + 1} até {Math.min(inicioPagina + ORDENS_POR_PAGINA, filteredOrdens.length)} de {filteredOrdens.length} ordens
+              </p>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))}
+                  disabled={currentPage === 1}
+                  className="px-3 py-2 rounded-lg border border-gray-200 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed hover:bg-gray-50"
+                >
+                  Anterior
+                </button>
+
+                <span className="px-3 py-2 text-sm text-gray-700">
+                  Página {currentPage} de {totalPaginas}
+                </span>
+
+                <button
+                  onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPaginas))}
+                  disabled={currentPage === totalPaginas}
+                  className="px-3 py-2 rounded-lg border border-gray-200 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed hover:bg-gray-50"
+                >
+                  Próxima
+                </button>
+              </div>
             </div>
           )}
           

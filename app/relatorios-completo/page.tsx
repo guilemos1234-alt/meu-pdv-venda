@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { DollarSign, ShoppingCart, Package, TrendingUp, BarChart3, Wrench, ArrowLeft, Printer, X } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
+import { printHtmlContent } from '@/lib/print'
 
 export default function RelatoriosCompleto() {
   const [stats, setStats] = useState({
@@ -40,9 +41,6 @@ export default function RelatoriosCompleto() {
   function imprimirVenda(formato: 'A4' | 'Cupom80mm') {
     if (!vendaParaImprimir) return
 
-    const printWindow = window.open('', '_blank')
-    if (!printWindow) return
-
     const produtos = vendaParaImprimir.itens.map((item: any) => 
       `<div style="display: flex; justify-content: space-between; margin: 5px 0;">
         <span>${item.nome || item.produto} x${item.quantidade}</span>
@@ -74,36 +72,32 @@ export default function RelatoriosCompleto() {
       .footer { text-align: center; margin-top: 10px; font-size: 10px; }
     `
 
-    printWindow.document.write(`
-      <html>
-        <head>
-          <title>Recibo de Venda</title>
-          <style>${formato === 'A4' ? estiloA4 : estiloCupom}</style>
-        </head>
-        <body>
-          <div class="header">
-            <h2>RECIBO DE VENDA</h2>
-          </div>
-          <div class="info">
-            <p><strong>Data:</strong> ${vendaParaImprimir.data.toLocaleDateString('pt-BR')} ${vendaParaImprimir.data.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</p>
-            <p><strong>Cliente:</strong> ${vendaParaImprimir.cliente}</p>
-            <p><strong>Pagamento:</strong> ${vendaParaImprimir.pagamento}</p>
-          </div>
-          <div class="produtos">
-            <h3>Produtos:</h3>
-            ${produtos}
-          </div>
-          <div class="total">
-            <p>TOTAL: R$ ${vendaParaImprimir.total.toFixed(2)}</p>
-          </div>
-          <div class="footer">
-            <p>Obrigado pela preferência!</p>
-          </div>
-        </body>
-      </html>
-    `)
-    printWindow.document.close()
-    printWindow.print()
+    const html = `
+      <div class="header">
+        <h2>RECIBO DE VENDA</h2>
+      </div>
+      <div class="info">
+        <p><strong>Data:</strong> ${vendaParaImprimir.data.toLocaleDateString('pt-BR')} ${vendaParaImprimir.data.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</p>
+        <p><strong>Cliente:</strong> ${vendaParaImprimir.cliente}</p>
+        <p><strong>Pagamento:</strong> ${vendaParaImprimir.pagamento}</p>
+      </div>
+      <div class="produtos">
+        <h3>Produtos:</h3>
+        ${produtos}
+      </div>
+      <div class="total">
+        <p>TOTAL: R$ ${vendaParaImprimir.total.toFixed(2)}</p>
+      </div>
+      <div class="footer">
+        <p>Obrigado pela preferência!</p>
+      </div>
+    `
+
+    printHtmlContent(
+      'Recibo de Venda',
+      `<style>${formato === 'A4' ? estiloA4 : estiloCupom}</style>${html}`
+    )
+
     setImprimirModalOpen(false)
     setVendaParaImprimir(null)
   }
@@ -125,52 +119,54 @@ export default function RelatoriosCompleto() {
 
   useEffect(() => {
     async function load() {
-      let clientesMap: Record<string, string> = {}
-      try {
-        const response = await supabase.from('clientes_lojistas').select('id, nome_loja')
-        const clientesData = response.data
-        if (clientesData) {
-          clientesData.forEach((c: any) => {
-            clientesMap[c.id] = c.nome_loja
-          })
-        }
-      } catch (e) {
-        // falha ao buscar não impede funcionamento
-      }
+      const [clientesRes, fornecedoresRes, produtosRes, vendasRes, assistenciasRes] = await Promise.all([
+        supabase.from('clientes_lojistas').select('id, nome_loja'),
+        supabase.from('fornecedores').select('id, nome'),
+        supabase.from('produtos').select('id, nome, custo'),
+        supabase
+          .from('vendas')
+          .select('id, cliente_lojista_id, fornecedor_id, metodo_pagamento, valor_total, created_at')
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('ordens_servico')
+          .select('id, created_at, cliente_id, aparelho, modelo, valor, metodo_pagamento, parcelas, status, custo_servico')
+          .in('status', ['Concluído', 'Concluída'])
+          .order('created_at', { ascending: false }),
+      ])
 
-      // Buscar fornecedores para mapear ids -> nomes
-      let fornecedoresMap: Record<string, string> = {}
-      try {
-        const response = await supabase.from('fornecedores').select('id, nome')
-        const fornecedoresData = response.data
-        if (fornecedoresData) {
-          fornecedoresData.forEach((f: any) => {
-            fornecedoresMap[f.id] = f.nome
-          })
-        }
-      } catch (e) {
-        // falha ao buscar não impede funcionamento
-      }
+      const clientesMap: Record<string, string> = {}
+      ;(clientesRes.data || []).forEach((c: any) => {
+        clientesMap[c.id] = c.nome_loja
+      })
 
-      // Buscar produtos para mapear ids -> nomes e custos
-      let produtosMap: Record<string, { nome: string, custo: number }> = {}
-      try {
-        const response = await supabase.from('produtos').select('id, nome, custo')
-        const produtosData = response.data
-        if (produtosData) {
-          produtosData.forEach((p: any) => {
-            produtosMap[p.id] = { nome: p.nome, custo: p.custo || 0 }
-          })
-        }
-      } catch (e) {
-        // falha ao buscar não impede funcionamento
-      }
+      const fornecedoresMap: Record<string, string> = {}
+      ;(fornecedoresRes.data || []).forEach((f: any) => {
+        fornecedoresMap[f.id] = f.nome
+      })
 
-      // Buscar vendas do Supabase
-      const { data: vendas, error: vendasError } = await supabase
-        .from('vendas')
-        .select('*')
-        .order('created_at', { ascending: false })
+      const produtosMap: Record<string, { nome: string, custo: number }> = {}
+      ;(produtosRes.data || []).forEach((p: any) => {
+        produtosMap[p.id] = { nome: p.nome, custo: p.custo || 0 }
+      })
+
+      const vendas = vendasRes.data || []
+      const vendasError = vendasRes.error
+
+      const vendaIds = vendas.map((v: any) => v.id)
+      const { data: itensVendaLote = [] } = vendaIds.length > 0
+        ? await supabase
+            .from('itens_venda')
+            .select('venda_id, produto_id, quantidade, preco_unitario')
+            .in('venda_id', vendaIds)
+        : { data: [] as any[] }
+
+      const itensPorVenda: Record<string, any[]> = {}
+      itensVendaLote.forEach((item: any) => {
+        if (!itensPorVenda[item.venda_id]) {
+          itensPorVenda[item.venda_id] = []
+        }
+        itensPorVenda[item.venda_id].push(item)
+      })
 
       let totalVendas = 0
       let totalValor = 0
@@ -183,55 +179,46 @@ export default function RelatoriosCompleto() {
       if (!vendasError && vendas) {
         totalVendas = vendas.length
 
-        // Para cada venda, buscar seus itens
         for (const venda of vendas) {
-          const { data: itensVenda, error: itensError } = await supabase
-            .from('itens_venda')
-            .select('*')
-            .eq('venda_id', venda.id)
+          const itensVenda = itensPorVenda[venda.id] || []
+          const itensComNomes = itensVenda.map((item: any) => {
+            const produtoInfo = produtosMap[item.produto_id] || { nome: 'Produto não encontrado', custo: 0 }
+            return {
+              ...item,
+              preco: item.preco_unitario || 0,
+              nome: produtoInfo.nome,
+              custo: produtoInfo.custo
+            }
+          })
 
-          if (!itensError && itensVenda) {
-            const itensComNomes = itensVenda.map((item: any) => {
-              const produtoInfo = produtosMap[item.produto_id] || { nome: 'Produto não encontrado', custo: 0 }
-              return {
-                ...item,
-                nome: produtoInfo.nome,
-                custo: produtoInfo.custo
-              }
-            })
+          totalValor += venda.valor_total || 0
+          itensVendidos += itensVenda.length
 
-            totalValor += venda.valor_total || 0
-            itensVendidos += itensVenda.length
+          itensVenda.forEach((item: any) => {
+            const nome = produtosMap[item.produto_id]?.nome || 'Produto não encontrado'
+            produtosCount[nome] = (produtosCount[nome] || 0) + item.quantidade
+          })
 
-            // Calcular produtos mais vendidos
-            itensVenda.forEach((item: any) => {
-              const nome = produtosMap[item.produto_id]?.nome || 'Produto não encontrado'
-              produtosCount[nome] = (produtosCount[nome] || 0) + item.quantidade
-            })
+          itensVenda.forEach((item: any) => {
+            const valorVenda = (item.preco_unitario || 0) * item.quantidade
+            const produtoInfo = produtosMap[item.produto_id] || { custo: 0 }
+            const custoProduto = produtoInfo.custo * item.quantidade
+            totalVendaCalc += valorVenda
+            totalCusto += custoProduto
+          })
 
-            // Calcular lucro vendas
-            itensVenda.forEach((item: any) => {
-              const valorVenda = item.preco_unitario * item.quantidade
-              const produtoInfo = produtosMap[item.produto_id] || { custo: 0 }
-              const custoProduto = produtoInfo.custo * item.quantidade
-              totalVendaCalc += valorVenda
-              totalCusto += custoProduto
-            })
+          const clienteNome = clientesMap[venda.cliente_lojista_id] || 'Cliente não informado'
+          const fornecedorNome = fornecedoresMap[venda.fornecedor_id] || null
 
-            // Montar lista de vendas realizadas
-            const clienteNome = clientesMap[venda.cliente_lojista_id] || 'Cliente não informado'
-            const fornecedorNome = fornecedoresMap[venda.fornecedor_id] || null
-
-            vendasDetalhadas.push({
-              id: venda.id,
-              data: new Date(venda.created_at),
-              cliente: clienteNome,
-              pagamento: venda.metodo_pagamento || 'N/A',
-              fornecedorNome: fornecedorNome,
-              itens: itensComNomes,
-              total: venda.valor_total || 0
-            })
-          }
+          vendasDetalhadas.push({
+            id: venda.id,
+            data: new Date(venda.created_at),
+            cliente: clienteNome,
+            pagamento: venda.metodo_pagamento || 'N/A',
+            fornecedorNome: fornecedorNome,
+            itens: itensComNomes,
+            total: venda.valor_total || 0
+          })
         }
       }
 
@@ -257,12 +244,8 @@ export default function RelatoriosCompleto() {
       vendasDetalhadas.sort((a: any, b: any) => b.data.getTime() - a.data.getTime())
       setListaVendas(vendasDetalhadas)
 
-      // Buscar assistências realizadas (ordens de serviço concluídas)
-      const { data: assistencias, error: assistenciasError } = await supabase
-        .from('ordens_servico')
-        .select('*')
-        .in('status', ['Concluído', 'Concluída'])
-        .order('created_at', { ascending: false })
+      const assistencias = assistenciasRes.data || []
+      const assistenciasError = assistenciasRes.error
 
       if (!assistenciasError && assistencias) {
         const assistenciasDetalhadas = assistencias.map((assistencia: any) => ({
