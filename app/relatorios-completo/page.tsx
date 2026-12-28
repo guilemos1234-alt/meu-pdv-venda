@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { DollarSign, ShoppingCart, Package, TrendingUp, BarChart3, Wrench, ArrowLeft, Printer, X } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
-import { printHtmlContent } from '@/lib/print'
+import { printSaleReceipt } from '@/lib/sale-receipt'
 
 export default function RelatoriosCompleto() {
   const [stats, setStats] = useState({
@@ -41,61 +41,20 @@ export default function RelatoriosCompleto() {
   function imprimirVenda(formato: 'A4' | 'Cupom80mm') {
     if (!vendaParaImprimir) return
 
-    const produtos = vendaParaImprimir.itens.map((item: any) => 
-      `<div style="display: flex; justify-content: space-between; margin: 5px 0;">
-        <span>${item.nome || item.produto} x${item.quantidade}</span>
-        <span>R$ ${((item.preco || item.valor || 0) * item.quantidade).toFixed(2)}</span>
-      </div>`
-    ).join('')
-
-    const estiloA4 = `
-      body { font-family: Arial, sans-serif; padding: 40px; max-width: 800px; margin: 0 auto; }
-      .header { text-align: center; margin-bottom: 30px; border-bottom: 2px solid #000; padding-bottom: 15px; }
-      .header h2 { font-size: 24px; margin: 0; }
-      .info { margin-bottom: 15px; font-size: 14px; }
-      .info p { margin: 5px 0; }
-      .produtos { margin: 20px 0; }
-      .produtos h3 { font-size: 18px; margin-bottom: 10px; }
-      .total { font-weight: bold; font-size: 24px; margin-top: 30px; border-top: 2px solid #000; padding-top: 15px; text-align: right; }
-      .footer { text-align: center; margin-top: 40px; font-size: 14px; }
-    `
-
-    const estiloCupom = `
-      body { font-family: Arial, sans-serif; padding: 10px; max-width: 80mm; margin: 0 auto; }
-      .header { text-align: center; margin-bottom: 10px; border-bottom: 1px solid #000; padding-bottom: 5px; }
-      .header h2 { font-size: 14px; margin: 0; }
-      .info { margin-bottom: 5px; font-size: 10px; }
-      .info p { margin: 2px 0; }
-      .produtos { margin: 10px 0; }
-      .produtos h3 { font-size: 12px; margin-bottom: 5px; }
-      .total { font-weight: bold; font-size: 14px; margin-top: 10px; border-top: 1px solid #000; padding-top: 5px; text-align: right; }
-      .footer { text-align: center; margin-top: 10px; font-size: 10px; }
-    `
-
-    const html = `
-      <div class="header">
-        <h2>RECIBO DE VENDA</h2>
-      </div>
-      <div class="info">
-        <p><strong>Data:</strong> ${vendaParaImprimir.data.toLocaleDateString('pt-BR')} ${vendaParaImprimir.data.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</p>
-        <p><strong>Cliente:</strong> ${vendaParaImprimir.cliente}</p>
-        <p><strong>Pagamento:</strong> ${vendaParaImprimir.pagamento}</p>
-      </div>
-      <div class="produtos">
-        <h3>Produtos:</h3>
-        ${produtos}
-      </div>
-      <div class="total">
-        <p>TOTAL: R$ ${vendaParaImprimir.total.toFixed(2)}</p>
-      </div>
-      <div class="footer">
-        <p>Obrigado pela preferência!</p>
-      </div>
-    `
-
-    printHtmlContent(
-      'Recibo de Venda',
-      `<style>${formato === 'A4' ? estiloA4 : estiloCupom}</style>${html}`
+    printSaleReceipt(
+      {
+        data: vendaParaImprimir.data,
+        cliente: vendaParaImprimir.cliente,
+        pagamento: vendaParaImprimir.pagamento,
+        total: vendaParaImprimir.total,
+        numeroVenda: String(vendaParaImprimir.id || ''),
+        itens: (vendaParaImprimir.itens || []).map((item: any) => ({
+          nome: item.nome || item.produto,
+          quantidade: item.quantidade || 0,
+          preco: item.preco || item.valor || 0,
+        })),
+      },
+      formato
     )
 
     setImprimirModalOpen(false)

@@ -39,6 +39,7 @@ export default function Relatorios() {
         cliente: vendaParaImprimir.cliente,
         pagamento: vendaParaImprimir.pagamento,
         total: vendaParaImprimir.total,
+        numeroVenda: String(vendaParaImprimir.id || ''),
         itens: (vendaParaImprimir.itens || []).map((item: any) => ({
           nome: item.nome || item.produto,
           quantidade: item.quantidade || 0,

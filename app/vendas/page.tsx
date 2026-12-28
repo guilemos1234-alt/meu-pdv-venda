@@ -142,6 +142,7 @@ export default function VendasPage() {
         pagamento: venda.metodoPagamento,
         total: venda.total,
         itens: venda.itens,
+        numeroVenda: venda.id,
       },
       formatoImpressao
     )
